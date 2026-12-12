@@ -6,6 +6,7 @@ usage() {
 sonic-attestz container entrypoint
 
 Modes:
+  service              Run supervisord-managed enrollz-sut (:9998) & attestz-sut (:9999)
   demo                 Run self-contained EnrollZ -> AttestZ positive & negative demo
   enrollz-sut [args]   Run the EnrollZ SUT gRPC controller (default port 9999)
   attestz-sut [args]   Run the AttestZ SUT gRPC controller (default port 9999)
@@ -20,6 +21,9 @@ mode="${1:-demo}"
 shift || true
 
 case "$mode" in
+service)
+	exec /usr/local/bin/sonic-attestz-service "$@"
+	;;
 demo)
 	exec /usr/local/bin/sonic-attestz-demo "$@"
 	;;

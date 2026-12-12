@@ -18,11 +18,14 @@
 package pcrprovider
 
 import (
+	"bytes"
 	"crypto"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExpectedPCRs_Success(t *testing.T) {
@@ -164,5 +167,53 @@ func TestNewFilePCRProvider_InvalidInputs(t *testing.T) {
 				t.Errorf("NewFilePCRProvider(%s) expected error, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestFilePCRProvider_HotReload(t *testing.T) {
+	dir := t.TempDir()
+	manifestPath := filepath.Join(dir, "pcrs.json")
+	initial := `{"devices":{"10.0.0.1":{"0":["01020304"]}}}`
+	if err := os.WriteFile(manifestPath, []byte(initial), 0o600); err != nil {
+		t.Fatalf("WriteFile(initial) failed: %v", err)
+	}
+
+	provider, err := NewFilePCRProvider(manifestPath)
+	if err != nil {
+		t.Fatalf("NewFilePCRProvider() failed: %v", err)
+	}
+
+	// Update manifest with a new digest and advance mtime to guarantee reload detection.
+	updated := `{"devices":{"10.0.0.1":{"0":["deadbeef"]}}}`
+	if err := os.WriteFile(manifestPath, []byte(updated), 0o600); err != nil {
+		t.Fatalf("WriteFile(updated) failed: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(manifestPath, future, future); err != nil {
+		t.Fatalf("Chtimes() failed: %v", err)
+	}
+
+	pcrs, err := provider.ExpectedPCRs(t.Context(), "10.0.0.1")
+	if err != nil {
+		t.Fatalf("ExpectedPCRs() after reload failed: %v", err)
+	}
+	want, err := hex.DecodeString("deadbeef")
+	if err != nil {
+		t.Fatalf("hex.DecodeString() failed: %v", err)
+	}
+	if !bytes.Equal(pcrs[0][0], want) {
+		t.Fatalf("ExpectedPCRs()[0] = %x, want %x", pcrs[0][0], want)
+	}
+
+	// Negative: corrupting the manifest on disk must fail closed rather than silently serving stale PCRs.
+	if err := os.WriteFile(manifestPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatalf("WriteFile(corrupt) failed: %v", err)
+	}
+	future2 := future.Add(2 * time.Second)
+	if err := os.Chtimes(manifestPath, future2, future2); err != nil {
+		t.Fatalf("Chtimes(corrupt) failed: %v", err)
+	}
+	if _, err := provider.ExpectedPCRs(t.Context(), "10.0.0.1"); err == nil {
+		t.Fatalf("ExpectedPCRs() on corrupt updated manifest returned nil error, want error")
 	}
 }

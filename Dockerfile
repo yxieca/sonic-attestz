@@ -45,23 +45,28 @@ FROM debian:bookworm-slim
 # hadolint ignore=DL3008
 RUN groupadd -r -g 10001 attestz && useradd -r -u 10001 -g attestz -m -d /app attestz && \
     apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates openssl && \
-    rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends ca-certificates openssl supervisor && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /var/lib/sonic-attestz/certs && \
+    chown -R 10001:10001 /var/lib/sonic-attestz
 
 WORKDIR /app
 
 COPY --from=builder /out/* /usr/local/bin/
 COPY scripts/demo.sh /usr/local/bin/sonic-attestz-demo
+COPY scripts/service.sh /usr/local/bin/sonic-attestz-service
 COPY scripts/entrypoint.sh /usr/local/bin/sonic-attestz-entrypoint
-RUN chmod +x /usr/local/bin/sonic-attestz-demo /usr/local/bin/sonic-attestz-entrypoint && \
+RUN chmod 755 /usr/local/bin/sonic-attestz-demo /usr/local/bin/sonic-attestz-service /usr/local/bin/sonic-attestz-entrypoint && \
     chown -R 10001:10001 /app
 
 USER 10001:10001
 
+VOLUME ["/var/lib/sonic-attestz"]
+
 EXPOSE 9998 9999 4321
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD ["test", "-x", "/usr/local/bin/sonic-attestz-entrypoint"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=5s --retries=3 \
+    CMD ["/bin/bash", "-c", "if [ -f /tmp/supervisord.pid ]; then exec 3<>/dev/tcp/127.0.0.1/${ENROLLZ_PORT:-9998} && exec 4<>/dev/tcp/127.0.0.1/${ATTESTZ_PORT:-9999}; else test -x /usr/local/bin/sonic-attestz-entrypoint; fi"]
 
 ENTRYPOINT ["/usr/local/bin/sonic-attestz-entrypoint"]
 CMD ["demo"]
