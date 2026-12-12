@@ -1,5 +1,6 @@
 //
 // Copyright 2026 Google LLC
+// Modifications Copyright 2026 Ying Xie (sonic-attestz)
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,60 +21,130 @@ package pcrprovider
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
 )
 
-// TestPCRProvider is a minimal reference implementation skeleton that supplies expected
-// Platform Configuration Register (PCR) values to the Attestz SUT controller.
-// Implementers should replace or extend this with their concrete golden PCR lookup logic
-// (e.g., querying an internal measurement database, manifest file, or RIM service).
-type TestPCRProvider struct{}
-
-// NewTestPCRProvider is a placeholder constructor for TestPCRProvider.
-// Implementers should replace this with their concrete PCR provider constructor.
-func NewTestPCRProvider() *TestPCRProvider {
-	return &TestPCRProvider{}
+// Manifest represents a JSON file mapping device identifiers (IP, hostname, or "default")
+// to their expected PCR index -> list of acceptable hex-encoded digests.
+type Manifest struct {
+	Devices map[string]map[string][]string `json:"devices"`
 }
 
-// ExpectedPCRs returns the expected PCR index-to-digests mapping for a target device.
-//
-// Implementation Guidance:
-//  1. Input: `device` is the management IP address or hostname of the target switch under test.
-//  2. Retrieve the reference ("golden") PCR digests expected for the device's hardware and
-//     boot software state.
-//  3. Output: Return a map[int32][][]byte where each key is a TPM 2.0 PCR index (0-23) to be
-//     queried and verified, and each value is a slice of acceptable raw binary digests expected
-//     for that PCR (allowing multiple valid baselines per PCR index if needed).
-//
-// Note: The implementation below is provided only as a reference example. Implementers may
-// modify this function or add methods to TestPCRProvider as needed to match how their
-// environment stores and retrieves golden measurements.
-func (p *TestPCRProvider) ExpectedPCRs(ctx context.Context, device string) (map[int32][][]byte, error) {
-	var goldenPCRs map[int32][]string
-	switch device {
-	case "example-device":
-		// Example hex-encoded SHA-384 golden PCR digests for a reference switch.
-		// Replace "example-device" and these digests with your switch's management IP/hostname
-		// and expected PCR measurements, or replace this switch block with a custom lookup.
-		goldenPCRs = map[int32][]string{
+// TestPCRProvider supplies expected Platform Configuration Register (PCR) values
+// to the Attestz SUT controller, backed by either a JSON manifest file or an
+// in-memory map.
+type TestPCRProvider struct {
+	devices map[string]map[int32][][]byte
+}
+
+// NewTestPCRProvider returns a provider preloaded with the reference "example-device"
+// golden PCRs for unit tests and quick demos.
+func NewTestPCRProvider() *TestPCRProvider {
+	p, err := NewStaticPCRProvider(map[string]map[int32][]string{
+		"example-device": {
 			0: {"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30"},
 			1: {"1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"},
 			2: {"2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"},
-			// Add more PCRs as needed.
+		},
+	})
+	if err != nil {
+		panic(fmt.Sprintf("failed to initialize default TestPCRProvider: %v", err))
+	}
+	return p
+}
+
+// NewStaticPCRProvider constructs a provider from an in-memory map of
+// device -> pcrIndex -> acceptable hex digest strings.
+func NewStaticPCRProvider(golden map[string]map[int32][]string) (*TestPCRProvider, error) {
+	if len(golden) == 0 {
+		return nil, errors.New("golden PCR map cannot be empty")
+	}
+	devices := make(map[string]map[int32][][]byte, len(golden))
+	for device, pcrMap := range golden {
+		if len(pcrMap) == 0 {
+			return nil, fmt.Errorf("device %q has no PCR entries", device)
 		}
-	default:
-		return nil, fmt.Errorf("no golden PCRs configured for device %q: please populate goldenPCRs or implement custom ExpectedPCRs lookup logic in pcrprovider.go", device)
+		decoded := make(map[int32][][]byte, len(pcrMap))
+		for idx, hexDigests := range pcrMap {
+			if idx < 0 || idx > 23 {
+				return nil, fmt.Errorf("device %q has out-of-range PCR index %d", device, idx)
+			}
+			if len(hexDigests) == 0 {
+				return nil, fmt.Errorf("device %q PCR[%d] has no digests", device, idx)
+			}
+			for _, hexDigest := range hexDigests {
+				b, err := hex.DecodeString(hexDigest)
+				if err != nil {
+					return nil, fmt.Errorf("failed to decode golden PCR hex for device %q at PCR[%d]: %w", device, idx, err)
+				}
+				if len(b) == 0 {
+					return nil, fmt.Errorf("device %q PCR[%d] contains an empty digest", device, idx)
+				}
+				decoded[idx] = append(decoded[idx], b)
+			}
+		}
+		devices[device] = decoded
+	}
+	return &TestPCRProvider{devices: devices}, nil
+}
+
+// NewFilePCRProvider loads a JSON Manifest from disk and returns a TestPCRProvider.
+func NewFilePCRProvider(path string) (*TestPCRProvider, error) {
+	if path == "" {
+		return nil, errors.New("manifest path cannot be empty")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read PCR manifest %q: %w", path, err)
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return nil, fmt.Errorf("failed to parse PCR manifest %q: %w", path, err)
+	}
+	if len(manifest.Devices) == 0 {
+		return nil, fmt.Errorf("PCR manifest %q contains no devices", path)
 	}
 
-	res := make(map[int32][][]byte, len(goldenPCRs))
-	for idx, hexDigests := range goldenPCRs {
-		for _, hexDigest := range hexDigests {
-			b, err := hex.DecodeString(hexDigest)
+	golden := make(map[string]map[int32][]string, len(manifest.Devices))
+	for device, rawPCRs := range manifest.Devices {
+		pcrMap := make(map[int32][]string, len(rawPCRs))
+		for idxStr, digests := range rawPCRs {
+			idx, err := strconv.ParseInt(idxStr, 10, 32)
 			if err != nil {
-				return nil, fmt.Errorf("failed to decode golden PCR hex for device %q at PCR[%d]: %w", device, idx, err)
+				return nil, fmt.Errorf("device %q has invalid PCR index %q: %w", device, idxStr, err)
 			}
-			res[idx] = append(res[idx], b)
+			pcrMap[int32(idx)] = digests
 		}
+		golden[device] = pcrMap
+	}
+	return NewStaticPCRProvider(golden)
+}
+
+// ExpectedPCRs returns the expected PCR index-to-digests mapping for a target device.
+// If an exact match for device is not found, it falls back to the "default" entry when present.
+func (p *TestPCRProvider) ExpectedPCRs(_ context.Context, device string) (map[int32][][]byte, error) {
+	pcrs, ok := p.devices[device]
+	if !ok {
+		pcrs, ok = p.devices["default"]
+	}
+	if !ok {
+		return nil, fmt.Errorf("no golden PCRs configured for device %q: please populate goldenPCRs or provide a PCR manifest", device)
+	}
+
+	// Return a deep copy so callers cannot mutate provider state.
+	res := make(map[int32][][]byte, len(pcrs))
+	for idx, digests := range pcrs {
+		cloned := make([][]byte, len(digests))
+		for i, d := range digests {
+			cp := make([]byte, len(d))
+			copy(cp, d)
+			cloned[i] = cp
+		}
+		res[idx] = cloned
 	}
 	return res, nil
 }

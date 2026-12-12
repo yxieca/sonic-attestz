@@ -1,5 +1,6 @@
 //
 // Copyright 2026 Google LLC
+// Modifications Copyright 2026 Ying Xie (sonic-attestz)
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,6 +19,8 @@ package pcrprovider
 
 import (
 	"crypto"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,6 +96,72 @@ func TestExpectedPCRs_Failure(t *testing.T) {
 
 			if !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Errorf("ExpectedPCRs(ctx, %q) error = %q, want substring %q", tc.device, err.Error(), tc.wantSubstr)
+			}
+		})
+	}
+}
+
+func TestNewFilePCRProvider(t *testing.T) {
+	dir := t.TempDir()
+	manifestPath := filepath.Join(dir, "pcrs.json")
+	content := `{
+  "devices": {
+    "10.0.0.1": {
+      "0": ["01020304"],
+      "7": ["aabbccdd", "11223344"]
+    },
+    "default": {
+      "0": ["deadbeef"]
+    }
+  }
+}`
+	if err := os.WriteFile(manifestPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile() failed: %v", err)
+	}
+
+	provider, err := NewFilePCRProvider(manifestPath)
+	if err != nil {
+		t.Fatalf("NewFilePCRProvider() failed: %v", err)
+	}
+
+	pcrs, err := provider.ExpectedPCRs(t.Context(), "10.0.0.1")
+	if err != nil {
+		t.Fatalf("ExpectedPCRs(10.0.0.1) failed: %v", err)
+	}
+	if len(pcrs[7]) != 2 {
+		t.Errorf("len(pcrs[7]) = %d, want 2", len(pcrs[7]))
+	}
+
+	// Unknown device falls back to "default".
+	fallback, err := provider.ExpectedPCRs(t.Context(), "10.0.0.99")
+	if err != nil {
+		t.Fatalf("ExpectedPCRs(fallback) failed: %v", err)
+	}
+	if len(fallback[0]) != 1 || len(fallback[0][0]) != 4 {
+		t.Errorf("unexpected fallback PCR[0]: %x", fallback[0])
+	}
+}
+
+func TestNewFilePCRProvider_InvalidInputs(t *testing.T) {
+	dir := t.TempDir()
+
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"invalid JSON", "{not-json"},
+		{"empty devices", `{"devices":{}}`},
+		{"out of range PCR", `{"devices":{"d":{"24":["aabb"]}}}`},
+		{"invalid hex", `{"devices":{"d":{"0":["zzzz"]}}}`},
+		{"empty digest list", `{"devices":{"d":{"0":[]}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".json")
+			if err := os.WriteFile(p, []byte(tc.content), 0o600); err != nil {
+				t.Fatalf("WriteFile() failed: %v", err)
+			}
+			if _, err := NewFilePCRProvider(p); err == nil {
+				t.Errorf("NewFilePCRProvider(%s) expected error, got nil", tc.name)
 			}
 		})
 	}
