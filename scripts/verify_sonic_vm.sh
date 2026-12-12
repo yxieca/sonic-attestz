@@ -31,6 +31,7 @@ IMAGE="${SONIC_ATTESTZ_IMAGE:-sonic-attestz:latest}"
 SSH_OPTS=(-n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
 SCP_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
 WORKDIR="$(mktemp -d)"
+chmod 755 "$WORKDIR"
 
 cleanup() {
 	sshpass -p "$DUT_PASS" ssh "${SSH_OPTS[@]}" "$DUT_USER@$DUT_IP" \
@@ -46,6 +47,7 @@ openssl req -x509 -new -key "$WORKDIR/vendor_ca.key" -sha384 -days 7 \
 openssl ecparam -name secp384r1 -genkey -noout -out "$WORKDIR/owner_ca.key"
 openssl req -x509 -new -key "$WORKDIR/owner_ca.key" -sha384 -days 7 \
 	-subj "/O=SONiC-Owner/CN=SONiC Owner Root CA" -out "$WORKDIR/owner_ca.crt"
+chmod 644 "$WORKDIR"/*.crt "$WORKDIR"/*.key
 
 echo "=== 2. Extract static sonic-attestz-agent from $IMAGE ==="
 CID="$(docker create "$IMAGE")"
@@ -67,8 +69,8 @@ if sshpass -p "$DUT_PASS" ssh "${SSH_OPTS[@]}" "$DUT_USER@$DUT_IP" "sudo test -r
 fi
 
 echo "=== 4. Start sonic-attestz-agent on SONiC switch (/dev/tpmrm0, verify_eventlog=$VERIFY_EVENTLOG) ==="
-sshpass -p "$DUT_PASS" ssh "${SSH_OPTS[@]}" "$DUT_USER@$DUT_IP" "sudo pkill -f '[s]onic-attestz-agent' || true
-sudo nohup /tmp/sonic-attestz-live/sonic-attestz-agent \
+sshpass -p "$DUT_PASS" ssh "${SSH_OPTS[@]}" "$DUT_USER@$DUT_IP" "sudo pkill -f '[s]onic-attestz-agent' || true"
+sshpass -p "$DUT_PASS" ssh "${SSH_OPTS[@]}" "$DUT_USER@$DUT_IP" "sudo nohup /tmp/sonic-attestz-live/sonic-attestz-agent \
   --listen=0.0.0.0:$DUT_PORT \
   --tpm_path=/dev/tpmrm0 \
   $EVENTLOG_FLAG \
