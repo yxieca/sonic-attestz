@@ -29,6 +29,8 @@ package attestz_test
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +39,19 @@ import (
 	ocdpb "github.com/openconfig/attestz/proto/common_definitions"
 	sutpb "github.com/openconfig/attestz/test/attestz/proto"
 )
+
+func configuredHashAlgo(t *testing.T) ocdpb.Tpm20HashAlgo {
+	t.Helper()
+	switch strings.ToUpper(strings.TrimSpace(os.Getenv("ATTESTZ_HASH_ALGO"))) {
+	case "", "SHA384":
+		return ocdpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA384
+	case "SHA256":
+		return ocdpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA256
+	default:
+		t.Fatalf("unsupported ATTESTZ_HASH_ALGO=%q (want SHA256 or SHA384)", os.Getenv("ATTESTZ_HASH_ALGO"))
+		return ocdpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_UNSPECIFIED
+	}
+}
 
 // TestAttestz_InitialAttestation_TPM20_IDevID_SingleControlCard tests the remote attestation
 // workflow using TPM 2.0 for switches with a single control card.
@@ -48,7 +63,7 @@ func TestAttestz_InitialAttestation_TPM20_IDevID_SingleControlCard(t *testing.T)
 		Host:             dutTarget.Host,
 		Port:             dutTarget.Port,
 		ControlCardRoles: []ocdpb.ControlCardRole{ocdpb.ControlCardRole_CONTROL_CARD_ROLE_ACTIVE},
-		HashAlgo:         ocdpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA384,
+		HashAlgo:         configuredHashAlgo(t),
 	}
 
 	resp, err := attestzSUTClient.AttestDevice(ctx, req)
@@ -85,7 +100,7 @@ func TestAttestz_InitialAttestation_TPM20_IDevID_MultipleControlCards(t *testing
 		Host:             dutTarget.Host,
 		Port:             dutTarget.Port,
 		ControlCardRoles: roles,
-		HashAlgo:         ocdpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA384,
+		HashAlgo:         configuredHashAlgo(t),
 	}
 
 	resp, err := attestzSUTClient.AttestDevice(ctx, req)
