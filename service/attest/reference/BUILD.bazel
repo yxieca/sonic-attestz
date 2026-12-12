@@ -68,10 +68,14 @@ go_test(
 
 go_library(
     name = "verify",
-    srcs = ["verify.go"],
+    srcs = [
+        "eventlog.go",
+        "verify.go",
+    ],
     importpath = "github.com/openconfig/attestz/service/attest",
     visibility = ["//visibility:public"],
     deps = [
+        "//proto:common_definitions_go_proto",
         "//proto:tpm_attestz_go",
         "@com_github_google_go_tpm//tpm2",
     ],
@@ -79,7 +83,10 @@ go_library(
 
 go_test(
     name = "verify_test",
-    srcs = ["verify_test.go"],
+    srcs = [
+        "eventlog_test.go",
+        "verify_test.go",
+    ],
     embed = [":verify"],
     deps = [
         "//proto:common_definitions_go_proto",

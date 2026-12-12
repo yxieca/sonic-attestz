@@ -44,6 +44,7 @@ var (
 	expectedPCRsFlag    = flag.String("expected_pcrs", "", `JSON string mapping PCR index to hex digest (e.g. '{"0":"a1b2...","4":"c3d4..."}')`)
 	hashAlgoFlag        = flag.String("hash_algo", "SHA384", `TPM 2.0 PCR hash algorithm ("SHA256" or "SHA384")`)
 	controlCardRoleFlag = flag.String("control_card_role", "CONTROL_CARD_ROLE_ACTIVE", `Control card role to attest ("CONTROL_CARD_ROLE_ACTIVE", "CONTROL_CARD_ROLE_STANDBY", or "CONTROL_CARD_ROLE_CHASSIS")`)
+	verifyEventLogFlag  = flag.Bool("verify_eventlog", false, "Require and replay TCG Crypto Agile eventlog_bytes against attested PCR values")
 )
 
 // parseExpectedPCRs parses a JSON string mapping PCR index to hex digest, and PCR indices.
@@ -155,7 +156,11 @@ func main() {
 
 	log.Infof("AttestResponse:\n%s", prototext.Format(resp))
 
-	if err := VerifyRemoteAttestation(resp, expectedPCRs, pcrIndices, nonce, trustedRoots, nil); err != nil {
+	if err := VerifyRemoteAttestationWithOptions(resp, expectedPCRs, pcrIndices, nonce, trustedRoots, nil, VerifyOptions{
+		ExpectedHashAlgo:     hashAlgo,
+		RequireSerialBinding: true,
+		VerifyEventLog:       *verifyEventLogFlag,
+	}); err != nil {
 		log.Exitf("Remote attestation verification failed: %v", err)
 	}
 	log.Infof("Remote attestation verification succeeded")

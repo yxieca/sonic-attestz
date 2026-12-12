@@ -27,13 +27,35 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strings"
 
 	"github.com/google/go-tpm/tpm2"
+	cpb "github.com/openconfig/attestz/proto/common_definitions"
 	apb "github.com/openconfig/attestz/proto/tpm_attestz"
 )
 
+// VerifyOptions controls optional strict verification checks for VerifyRemoteAttestationWithOptions.
+type VerifyOptions struct {
+	// ExpectedHashAlgo, when non-unspecified, enforces that the quote PCR selection bank
+	// and composite PCR digest strictly use this hash algorithm.
+	ExpectedHashAlgo cpb.Tpm20HashAlgo
+	// RequireSerialBinding enforces that the oIAK certificate's subject serial number (or
+	// urn:serial: SAN) matches resp.ControlCardId, and if resp.OidevidCert is present,
+	// validates its chain and matching serial.
+	RequireSerialBinding bool
+	// VerifyEventLog, when true, parses resp.EventlogBytes (TCG Crypto Agile format) and
+	// verifies that replaying the event log reproduces the attested PCR values.
+	VerifyEventLog bool
+}
+
 // VerifyRemoteAttestation fully validates evidence. Requires standard root/intermediate CA pools.
 func VerifyRemoteAttestation(resp *apb.AttestResponse, expectedPCRs map[int32][]byte, requestedIndices []int32, expectedNonce []byte, trustedRoots *x509.CertPool, intermediates *x509.CertPool) error {
+	return VerifyRemoteAttestationWithOptions(resp, expectedPCRs, requestedIndices, expectedNonce, trustedRoots, intermediates, VerifyOptions{})
+}
+
+// VerifyRemoteAttestationWithOptions validates attestation evidence with optional strict hash algorithm
+// and control-card serial binding checks.
+func VerifyRemoteAttestationWithOptions(resp *apb.AttestResponse, expectedPCRs map[int32][]byte, requestedIndices []int32, expectedNonce []byte, trustedRoots *x509.CertPool, intermediates *x509.CertPool, verifyOpts VerifyOptions) error {
 	// 1. Parse and cryptographically verify the OIAK against the Root/Intermediate CA chain.
 	var certs []*x509.Certificate
 	for rest := []byte(resp.GetAttestationCert().GetOiakCert()); len(rest) > 0; {
@@ -75,6 +97,12 @@ func VerifyRemoteAttestation(resp *apb.AttestResponse, expectedPCRs map[int32][]
 	}
 	if _, err := cert.Verify(opts); err != nil {
 		return fmt.Errorf("certificate chain of trust validation failed: %v", err)
+	}
+
+	if verifyOpts.RequireSerialBinding {
+		if err := verifyControlCardSerialBinding(resp, cert, opts); err != nil {
+			return err
+		}
 	}
 
 	// 2. Extract public key to verify Quote signature against the Quote.
@@ -163,8 +191,21 @@ func VerifyRemoteAttestation(resp *apb.AttestResponse, expectedPCRs map[int32][]
 	})
 	quoteBytes := tpm2.Marshal(quote.PCRSelect)
 
-	if !bytes.Equal(expectedSHA256Select, quoteBytes) && !bytes.Equal(expectedSHA384Select, quoteBytes) {
-		return fmt.Errorf("PCR selection strictly mismatched against requested quote indices")
+	switch verifyOpts.ExpectedHashAlgo {
+	case cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA256:
+		if !bytes.Equal(expectedSHA256Select, quoteBytes) {
+			return fmt.Errorf("PCR selection mismatched against requested SHA256 quote indices")
+		}
+	case cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA384:
+		if !bytes.Equal(expectedSHA384Select, quoteBytes) {
+			return fmt.Errorf("PCR selection mismatched against requested SHA384 quote indices")
+		}
+	case cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_UNSPECIFIED:
+		if !bytes.Equal(expectedSHA256Select, quoteBytes) && !bytes.Equal(expectedSHA384Select, quoteBytes) {
+			return fmt.Errorf("PCR selection strictly mismatched against requested quote indices")
+		}
+	default:
+		return fmt.Errorf("unsupported expected hash algorithm %v", verifyOpts.ExpectedHashAlgo)
 	}
 
 	// 8. Verify the PCR composite digest matches recomputed concatenation of device PCRs.
@@ -179,8 +220,19 @@ func VerifyRemoteAttestation(resp *apb.AttestResponse, expectedPCRs map[int32][]
 
 	sha256PcrDigest := sha256.Sum256(pcrConcat)
 	sha384PcrDigest := sha512.Sum384(pcrConcat)
-	if !bytes.Equal(quote.PCRDigest.Buffer, sha256PcrDigest[:]) && !bytes.Equal(quote.PCRDigest.Buffer, sha384PcrDigest[:]) {
-		return fmt.Errorf("integrity violation: raw PCR values provided do not logically yield the quote's PCR digest")
+	switch verifyOpts.ExpectedHashAlgo {
+	case cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA256:
+		if !bytes.Equal(quote.PCRDigest.Buffer, sha256PcrDigest[:]) {
+			return fmt.Errorf("integrity violation: raw PCR values do not yield SHA256 quote PCR digest")
+		}
+	case cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA384:
+		if !bytes.Equal(quote.PCRDigest.Buffer, sha384PcrDigest[:]) {
+			return fmt.Errorf("integrity violation: raw PCR values do not yield SHA384 quote PCR digest")
+		}
+	default:
+		if !bytes.Equal(quote.PCRDigest.Buffer, sha256PcrDigest[:]) && !bytes.Equal(quote.PCRDigest.Buffer, sha384PcrDigest[:]) {
+			return fmt.Errorf("integrity violation: raw PCR values provided do not logically yield the quote's PCR digest")
+		}
 	}
 
 	// 9. Verify individual device PCRs match the individual reference PCRs.
@@ -191,6 +243,21 @@ func VerifyRemoteAttestation(resp *apb.AttestResponse, expectedPCRs map[int32][]
 		}
 		if !bytes.Equal(reportedVal, expVal) {
 			return fmt.Errorf("policy failure: PCR %d expected %x, got %x", expIdx, expVal, reportedVal)
+		}
+	}
+
+	// 10. Optionally parse and replay TCG Crypto Agile event log against reported PCRs.
+	if verifyOpts.VerifyEventLog || len(resp.GetEventlogBytes()) > 0 {
+		replayAlgo := verifyOpts.ExpectedHashAlgo
+		if replayAlgo == cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_UNSPECIFIED {
+			if bytes.Equal(expectedSHA384Select, quoteBytes) {
+				replayAlgo = cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA384
+			} else {
+				replayAlgo = cpb.Tpm20HashAlgo_TPM_2_0_HASH_ALGO_SHA256
+			}
+		}
+		if err := VerifyEventLogReplay(resp.GetEventlogBytes(), replayAlgo, sortedIndices, resp.GetPcrValues()); err != nil {
+			return err
 		}
 	}
 
@@ -248,4 +315,70 @@ func verifyECDSASignature(pubKey *ecdsa.PublicKey, hash, sig []byte) error {
 	}
 
 	return errors.New("ECDSA verification failed")
+}
+
+func extractCertSerial(cert *x509.Certificate) string {
+	if cert == nil {
+		return ""
+	}
+	if cert.Subject.SerialNumber != "" {
+		parts := strings.Split(cert.Subject.SerialNumber, "SN:")
+		switch len(parts) {
+		case 1:
+			if s := strings.TrimSpace(parts[0]); s != "" {
+				return s
+			}
+		case 2:
+			if s := strings.TrimSpace(parts[1]); s != "" {
+				return s
+			}
+		}
+	}
+	const uriSerialPrefix = "urn:serial:"
+	for _, u := range cert.URIs {
+		if u == nil {
+			continue
+		}
+		s := u.String()
+		if strings.HasPrefix(strings.ToLower(s), uriSerialPrefix) {
+			if sn := strings.TrimSpace(s[len(uriSerialPrefix):]); sn != "" {
+				return sn
+			}
+		}
+	}
+	return ""
+}
+
+func verifyControlCardSerialBinding(resp *apb.AttestResponse, oiakCert *x509.Certificate, opts x509.VerifyOptions) error {
+	cardID := resp.GetControlCardId()
+	if cardID == nil {
+		return errors.New("serial binding failed: control_card_id is missing")
+	}
+	oiakSerial := extractCertSerial(oiakCert)
+	if oiakSerial == "" {
+		return errors.New("serial binding failed: oIAK certificate missing serial number")
+	}
+	if oiakSerial != cardID.GetControlCardSerial() && oiakSerial != cardID.GetChassisSerialNumber() {
+		return fmt.Errorf("serial binding failed: oIAK serial %q does not match control_card_serial %q or chassis_serial_number %q",
+			oiakSerial, cardID.GetControlCardSerial(), cardID.GetChassisSerialNumber())
+	}
+
+	if oidevidPEM := resp.GetOidevidCert(); oidevidPEM != "" {
+		block, _ := pem.Decode([]byte(oidevidPEM))
+		if block == nil {
+			return errors.New("serial binding failed: failed to decode oIDevID PEM")
+		}
+		oidevidCert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("serial binding failed: failed to parse oIDevID certificate: %w", err)
+		}
+		if _, err := oidevidCert.Verify(opts); err != nil {
+			return fmt.Errorf("serial binding failed: oIDevID chain verification failed: %w", err)
+		}
+		oidevidSerial := extractCertSerial(oidevidCert)
+		if oidevidSerial == "" || oidevidSerial != oiakSerial {
+			return fmt.Errorf("serial binding failed: oIDevID serial %q does not match oIAK serial %q", oidevidSerial, oiakSerial)
+		}
+	}
+	return nil
 }
