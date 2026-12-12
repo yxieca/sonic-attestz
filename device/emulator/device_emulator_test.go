@@ -307,6 +307,29 @@ func TestRotateOIakCert(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	ownerCA := newTestOwnerCA(t)
+
+	mintCertForCard := func(card *CardState, isIDevID bool) string {
+		t.Helper()
+		var pub any = &card.IakKey.PublicKey
+		if isIDevID {
+			pub = &card.IdevidKey.PublicKey
+		}
+		derPub, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatalf("MarshalPKIXPublicKey() failed: %v", err)
+		}
+		pemStr, err := ownerCA.signCert(card.VendorID, string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: derPub})))
+		if err != nil {
+			t.Fatalf("signCert() failed: %v", err)
+		}
+		return pemStr
+	}
+
+	activeOIak := mintCertForCard(server.ActiveCard(), false)
+	activeOIDevID := mintCertForCard(server.ActiveCard(), true)
+	standbyOIak := mintCertForCard(server.StandbyCard(), false)
+	standbyOIDevID := mintCertForCard(server.StandbyCard(), true)
 
 	// Test atomic rotation
 	atomicReq := &epb.RotateOIakCertRequest{
@@ -316,15 +339,15 @@ func TestRotateOIakCert(t *testing.T) {
 				ControlCardSelection: &cpb.ControlCardSelection{
 					ControlCardId: &cpb.ControlCardSelection_Role{Role: cpb.ControlCardRole_CONTROL_CARD_ROLE_ACTIVE},
 				},
-				OiakCert:    "test-active-oiak-pem",
-				OidevidCert: "test-active-oidevid-pem",
+				OiakCert:    activeOIak,
+				OidevidCert: activeOIDevID,
 			},
 			{
 				ControlCardSelection: &cpb.ControlCardSelection{
 					ControlCardId: &cpb.ControlCardSelection_Role{Role: cpb.ControlCardRole_CONTROL_CARD_ROLE_STANDBY},
 				},
-				OiakCert:    "test-standby-oiak-pem",
-				OidevidCert: "test-standby-oidevid-pem",
+				OiakCert:    standbyOIak,
+				OidevidCert: standbyOIDevID,
 			},
 		},
 	}
@@ -337,14 +360,16 @@ func TestRotateOIakCert(t *testing.T) {
 	if server.SslProfileID() != "test-ssl-profile" {
 		t.Errorf("SslProfileID() = %q, want %q", server.SslProfileID(), "test-ssl-profile")
 	}
-	if server.ActiveCard().OwnerIakCertPem != "test-active-oiak-pem" {
-		t.Errorf("ActiveCard().OwnerIakCertPem = %q, want %q", server.ActiveCard().OwnerIakCertPem, "test-active-oiak-pem")
+	if server.ActiveCard().OwnerIakCertPem != activeOIak {
+		t.Errorf("ActiveCard().OwnerIakCertPem mismatch")
 	}
-	if server.StandbyCard().OwnerIdevidCertPem != "test-standby-oidevid-pem" {
-		t.Errorf("StandbyCard().OwnerIdevidCertPem = %q, want %q", server.StandbyCard().OwnerIdevidCertPem, "test-standby-oidevid-pem")
+	if server.StandbyCard().OwnerIdevidCertPem != standbyOIDevID {
+		t.Errorf("StandbyCard().OwnerIdevidCertPem mismatch")
 	}
 
 	// Test single card rotation
+	updatedActiveOIak := mintCertForCard(server.ActiveCard(), false)
+	updatedActiveOIDevID := mintCertForCard(server.ActiveCard(), true)
 	singleReq := &epb.RotateOIakCertRequest{
 		SslProfileId: "single-ssl-profile",
 		Updates: []*epb.ControlCardCertUpdate{
@@ -352,8 +377,8 @@ func TestRotateOIakCert(t *testing.T) {
 				ControlCardSelection: &cpb.ControlCardSelection{
 					ControlCardId: &cpb.ControlCardSelection_Role{Role: cpb.ControlCardRole_CONTROL_CARD_ROLE_ACTIVE},
 				},
-				OiakCert:    "updated-active-oiak-pem",
-				OidevidCert: "updated-active-oidevid-pem",
+				OiakCert:    updatedActiveOIak,
+				OidevidCert: updatedActiveOIDevID,
 			},
 		},
 	}
@@ -361,8 +386,8 @@ func TestRotateOIakCert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RotateOIakCert() single failed: %v", err)
 	}
-	if server.ActiveCard().OwnerIakCertPem != "updated-active-oiak-pem" {
-		t.Errorf("ActiveCard().OwnerIakCertPem = %q, want %q", server.ActiveCard().OwnerIakCertPem, "updated-active-oiak-pem")
+	if server.ActiveCard().OwnerIakCertPem != updatedActiveOIak {
+		t.Errorf("ActiveCard().OwnerIakCertPem was not updated")
 	}
 }
 
