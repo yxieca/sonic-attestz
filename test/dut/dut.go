@@ -12,17 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package dut is vendor-specific and should be implemented by each vendor.
-// Each vendor only needs to cover their own switch chassis they want to test, and does not need to consider compatibility with other vendors.
+// Package dut provides DUT target resolution for Enrollz/Attestz integration tests.
 package dut
 
 import (
+	"fmt"
+	"net"
+	"os"
+	"strings"
+
 	"github.com/golang/glog"
 )
 
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Add any variables, data structures and helper functions in this file as needed to assist the functions below.
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+const (
+	// EnvDUTHost overrides the target DUT management IP or hostname.
+	EnvDUTHost = "DUT_HOST"
+	// EnvDUTPort overrides the target DUT gNSI / EnrollZ / AttestZ port.
+	EnvDUTPort = "DUT_PORT"
+	// DefaultDUTHost is used when EnvDUTHost is unset.
+	DefaultDUTHost = "127.0.0.1"
+	// DefaultDUTPort is used when EnvDUTPort is unset.
+	DefaultDUTPort = "9339"
+)
 
 // Target contains connection parameters for reaching the DUT's gNSI service.
 type Target struct {
@@ -30,22 +41,28 @@ type Target struct {
 	Port string // Port of the gNSI service on the switch (default: "9339")
 }
 
-// PrepareDUT prepares the switch chassis under test before enrollment.
-//
-// Implementation Guidance:
-// Implement any logic here to prepare your switch chassis for Enrollz/Attestz testing.
-// You can do one of the following:
-//   - Use your organization's private libraries/CLIs to ensure gNSI is active and TPM 2.0 is initialized.
-//   - Employ the Ondatra library (https://github.com/openconfig/ondatra) to interact with your switch chassis via a connected testbed.
-//   - Leave as a no-op if your testbed switch is pre-configured and perpetually listening on its gNSI port.
+// PrepareDUT resolves the target switch chassis connection parameters from
+// DUT_HOST / DUT_PORT environment variables (defaulting to 127.0.0.1:9339).
 func PrepareDUT() (*Target, error) {
 	glog.Infof("=============================================================================")
-	glog.Infof("Preparing the DUT for Enrollz TPM 2.0 testing")
+	glog.Infof("Preparing the DUT for Enrollz/Attestz TPM 2.0 testing")
 	glog.Infof("=============================================================================")
 
-	// Replace with your switch's management IP or hostname.
+	host := strings.TrimSpace(os.Getenv(EnvDUTHost))
+	if host == "" {
+		host = DefaultDUTHost
+	}
+	port := strings.TrimSpace(os.Getenv(EnvDUTPort))
+	if port == "" {
+		port = DefaultDUTPort
+	}
+	if _, err := net.LookupPort("tcp", port); err != nil {
+		return nil, fmt.Errorf("invalid %s %q: %w", EnvDUTPort, port, err)
+	}
+
+	glog.Infof("Resolved DUT target: %s", net.JoinHostPort(host, port))
 	return &Target{
-		Host: "127.0.0.1",
-		Port: "9339",
+		Host: host,
+		Port: port,
 	}, nil
 }
