@@ -38,9 +38,10 @@ import (
 
 // Config encapsulates all runtime configuration flags for the SUT controller.
 type Config struct {
-	Port        int
-	OwnerCACert string
-	OwnerCAKey  string
+	Port            int
+	OwnerCACert     string
+	OwnerCAKey      string
+	PCRManifestPath string
 }
 
 // loadConfig parses CLI flags and resolves certificate paths from a mounted K8s Secret with fallback to the container image.
@@ -49,6 +50,7 @@ func loadConfig() *Config {
 	flag.IntVar(&cfg.Port, "controller_port", 9999, "Port for serving RPC requests")
 	flag.StringVar(&cfg.OwnerCACert, "owner_ca_cert_path", "/etc/attestz/certs/ownerca.crt", "Path to Owner CA root certificate")
 	flag.StringVar(&cfg.OwnerCAKey, "owner_ca_key_path", "/etc/attestz/certs/ownerca.key", "Path to Owner CA private key")
+	flag.StringVar(&cfg.PCRManifestPath, "pcr_manifest_path", "", "Optional path to JSON golden PCR manifest file")
 	flag.Parse()
 
 	// Resolve paths: Check mounted K8s Secret paths first, fall back to baked-in image certs
@@ -76,7 +78,16 @@ func main() {
 	}
 	glog.Infof("Successfully initialized in-memory CA Engine")
 
-	pcrProvider := pcrprovider.NewTestPCRProvider()
+	var pcrProvider *pcrprovider.TestPCRProvider
+	if cfg.PCRManifestPath != "" {
+		pcrProvider, err = pcrprovider.NewFilePCRProvider(cfg.PCRManifestPath)
+		if err != nil {
+			glog.Exitf("Failed to load PCR manifest from %s: %v", cfg.PCRManifestPath, err)
+		}
+		glog.Infof("Loaded golden PCR manifest from %s", cfg.PCRManifestPath)
+	} else {
+		pcrProvider = pcrprovider.NewTestPCRProvider()
+	}
 	tpmCertUtils := tpmutil.NewTPMCertUtils()
 
 	s := New(caEngine, pcrProvider, tpmCertUtils)
